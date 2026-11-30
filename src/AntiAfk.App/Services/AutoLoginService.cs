@@ -28,6 +28,10 @@ public sealed class AutoLoginService : IAutoLoginService
         public const int MeasuredWidth = GameConstants.BaseWidth;
         public const int MeasuredHeight = GameConstants.BaseHeight;
 
+        /// Project buttons in the launcher, clicked before login when the config names a project.
+        public static readonly (int X, int Y) ProjectMajestic = GameConstants.ProjectMajestic;
+        public static readonly (int X, int Y) ProjectRussiaOnline = GameConstants.ProjectRussiaOnline;
+
         /// Launcher login button. The launcher window spans roughly (410,170)-(1570,907).
         public static readonly (int X, int Y) LoginButton = (950, 487);
 
@@ -78,9 +82,25 @@ public sealed class AutoLoginService : IAutoLoginService
     /// How long the character-select screen is left alone before the first click.
     private static readonly TimeSpan CharacterSelectSettle = TimeSpan.FromSeconds(3);
 
-    /// How long to keep looking for the spawn bar after the character has been confirmed. The map
-    /// screen fades in, and on a slow machine it is not there the moment the confirm click lands.
-    private static readonly TimeSpan SpawnBarTimeout = TimeSpan.FromSeconds(20);
+    /// How long to wait after clicking a character tile, before clicking the confirm button that
+    /// appears in response. The screen does not change here, so there is nothing to poll for.
+    private static readonly TimeSpan CharacterSelectClickSettle = TimeSpan.FromSeconds(4);
+
+    /// How long to wait for the spawn screen after a confirm click before deciding the click was
+    /// lost and sending it again. The map screen fades in, and on a slow machine it is not there
+    /// the moment the click lands.
+    private static readonly TimeSpan SpawnScreenTimeout = TimeSpan.FromSeconds(12);
+
+    /// How long the last confirm attempt waits. Longer than the retries on purpose: by then the
+    /// click has been sent three times, so a screen that is still missing is more likely a slow
+    /// load than a lost click, and giving up early would abandon a machine that was about to
+    /// arrive.
+    private static readonly TimeSpan SpawnScreenFinalTimeout = TimeSpan.FromSeconds(30);
+
+    /// How many confirm clicks to send before giving up on the spawn screen. Three attempts over
+    /// twelve seconds each covers a stall; more than that means the click is landing somewhere
+    /// else, and repeating it will not help.
+    private const int ConfirmClickAttempts = 3;
 
     /// Pause after the spawn click, so the game has acted on it before anything else happens.
     private static readonly TimeSpan SpawnClickSettle = TimeSpan.FromSeconds(4);
@@ -94,6 +114,9 @@ public sealed class AutoLoginService : IAutoLoginService
     private readonly IInputService _inputService;
     private readonly IWindowService _windowService;
     private readonly IConfigService _configService;
+
+    private ProjectProfile ActiveProfile =>
+        ProjectProfile.ForProject(_configService.Current.Project);
 
     public AutoLoginService(
         IAppLogger logger,
@@ -126,9 +149,13 @@ public sealed class AutoLoginService : IAutoLoginService
         // Re-read it after the wait: the launcher replaces its startup window with the real one
         // while it renders, so the handle found a moment ago can already be gone.
         launcher = _windowService.FindLauncherWindow() ?? launcher;
+        var launcherHandle = launcher?.Handle ?? IntPtr.Zero;
+
+        ClickProjectButton(launcherHandle);
+        await Task.Delay(2000, cancellationToken);
 
         _logger.Info($"Auto-login: clicking launcher login button at ({Coords.LoginButton.X}, {Coords.LoginButton.Y})");
-        ClickOnWindow(launcher?.Handle ?? IntPtr.Zero, Coords.LoginButton.X, Coords.LoginButton.Y);
+        ClickOnWindow(launcherHandle, Coords.LoginButton.X, Coords.LoginButton.Y);
 
         // Give the launcher a moment to start the game process before the engine begins looking
         // for its window.
@@ -193,8 +220,8 @@ public sealed class AutoLoginService : IAutoLoginService
                 _logger.Warning("Auto-login: game window not found; clicks will go to whatever is on top.");
             }
 
-            await SelectCharacterAsync(gameHandle, characterSlot, cancellationToken);
-            await SelectSpawnAsync(gameHandle, cancellationToken);
+            var confirm = await SelectCharacterAsync(gameHandle, characterSlot, cancellationToken);
+            await SelectSpawnAsync(gameHandle, confirm, cancellationToken);
 
             if (!await WaitForGameLoadAsync(cancellationToken))
             {
@@ -216,6 +243,14 @@ public sealed class AutoLoginService : IAutoLoginService
             _logger.Error("Auto-login failed", ex);
             return AutoLoginResult.Failed;
         }
+    }
+
+    private void ClickProjectButton(IntPtr launcherHandle)
+    {
+        var profile = ActiveProfile;
+        var (x, y) = profile.ProjectButton;
+        _logger.Info($"Auto-login: selecting project \"{profile.Id}\" at ({x}, {y})");
+        ClickOnWindow(launcherHandle, x, y);
     }
 
     // The coordinates below are fixed 1080p values, so the single most useful thing a log can say
@@ -257,28 +292,70 @@ public sealed class AutoLoginService : IAutoLoginService
         _inputService.ClickScreenOnWindow(windowHandle, x, y);
     }
 
-    private async Task SelectCharacterAsync(IntPtr gameHandle, int characterSlot, CancellationToken cancellationToken)
+    private async Task<(int X, int Y)> SelectCharacterAsync(IntPtr gameHandle, int characterSlot, CancellationToken cancellationToken)
     {
-        // Character 3 is only available if purchased; fall back to slot 1 if not.
-        var char3Available = IsPixelColor(
-            Coords.Character3Probe.X, Coords.Character3Probe.Y, Coords.Character3Color, Coords.Character3Tolerance);
-
+        var profile = ActiveProfile;
         int character = characterSlot;
-        if (characterSlot == 3 && !char3Available)
+
+        // Character 3 is only available if purchased; the probe pixel lights up when the slot is locked.
+        if (character == 3)
         {
-            _logger.Info("Character 3 not available, selecting character 1");
-            character = 1;
+            var char3Locked = IsPixelColor(
+                profile.Character3Probe.X, profile.Character3Probe.Y,
+                profile.Character3ProbeColor, profile.Character3ProbeTolerance);
+            if (char3Locked)
+            {
+                _logger.Info("Character 3 is locked, falling back to character 1.");
+                character = 1;
+            }
         }
 
-        var (selectX, selectY, confirmX, confirmY) = GetCharacterCoordinates(character);
+        // On Russia Online, character 2 might not be created yet.
+        if (character == 2 && profile.Character2Probe is { } c2Probe)
+        {
+            var char2NotCreated = IsPixelColor(
+                c2Probe.X, c2Probe.Y,
+                profile.Character2ProbeColor, profile.Character2ProbeTolerance);
+            if (char2NotCreated)
+            {
+                _logger.Info("Character 2 is not created, falling back to character 1.");
+                character = 1;
+            }
+        }
 
+        var (selectX, selectY, confirmX, confirmY) = GetCharacterCoordinates(character, profile);
+
+        // Selecting a character does not leave the screen - the confirm button appears on it - so
+        // this click is followed by a plain settle. Confirming does leave it, and that is the one
+        // worth checking: the old code slept five seconds and went looking for the spawn bar
+        // whether or not the click had done anything. On a lag spike it had not, so the spawn
+        // search ran against the character screen and, finding no bar, clicked the fallback point
+        // on top of the character tiles.
         _logger.Info($"Selecting character {character}: click ({selectX},{selectY})");
         ClickOnWindow(gameHandle, selectX, selectY);
-        await Task.Delay(4000, cancellationToken); // Wait for UI to respond to selection (4s for stability)
+        await Task.Delay(CharacterSelectClickSettle, cancellationToken);
 
         _logger.Info($"Confirming character {character}: click ({confirmX},{confirmY})");
         ClickOnWindow(gameHandle, confirmX, confirmY);
-        await Task.Delay(5000, cancellationToken); // Wait for character load and transition (5s for slow internet/low FPS)
+
+        return (confirmX, confirmY);
+    }
+
+    /// <summary>
+    /// Whether the character-select screen is on screen, read from the active project's indicator
+    /// pixel. The same check StateDetector makes, kept here because this service has no detector -
+    /// it only has the profile and a pixel reader.
+    ///
+    /// On Russia Online this pixel is also lit on the map screen, so a true answer means "character
+    /// select or later" there. Callers that need the screen to have changed must not use it - see
+    /// <see cref="ProjectProfile.CharSelectIndicatorExclusive"/>.
+    /// </summary>
+    private bool IsAtCharacterSelect()
+    {
+        var profile = ActiveProfile;
+        var color = ((uint)profile.CharSelectR << 16) | ((uint)profile.CharSelectG << 8) | profile.CharSelectB;
+        return IsPixelColor(
+            profile.CharSelectPixel.X, profile.CharSelectPixel.Y, color, profile.CharSelectTolerance);
     }
 
     /// <summary>
@@ -288,11 +365,46 @@ public sealed class AutoLoginService : IAutoLoginService
     /// bar holds a different set of icons for every player and is centred, so there is no position
     /// that means the same thing twice - which is why this looks at what the icons are rather than
     /// where they sit.
+    ///
+    /// The confirm click is repeated here rather than in the character step, because the spawn
+    /// screen is what says whether it worked. The character-select indicator cannot be used for
+    /// that: on Russia Online the same red pixel is lit on the map screen too, so it stays "still
+    /// on character select" for the whole spawn screen and every retry lands on the map.
     /// </summary>
-    private async Task SelectSpawnAsync(IntPtr gameHandle, CancellationToken cancellationToken)
+    private async Task SelectSpawnAsync(
+        IntPtr gameHandle,
+        (int X, int Y) confirm,
+        CancellationToken cancellationToken)
     {
+        var profile = ActiveProfile;
         var layout = ResolveSpawnBarLayout();
-        var (reading, alreadyInWorld) = await WaitForSpawnBarAsync(gameHandle, layout, cancellationToken);
+
+        SpawnBarReading? reading = null;
+        var alreadyInWorld = false;
+
+        for (var attempt = 1; attempt <= ConfirmClickAttempts; attempt++)
+        {
+            var timeout = attempt == ConfirmClickAttempts ? SpawnScreenFinalTimeout : SpawnScreenTimeout;
+
+            (reading, alreadyInWorld) = await WaitForSpawnScreenAsync(
+                gameHandle, layout, timeout, cancellationToken);
+
+            if (reading is not null || alreadyInWorld)
+            {
+                break;
+            }
+
+            if (attempt == ConfirmClickAttempts)
+            {
+                break;
+            }
+
+            _logger.Warning(
+                $"Auto-login: no spawn screen {timeout.TotalSeconds:F0}s after confirming " +
+                $"(attempt {attempt} of {ConfirmClickAttempts}). Clicking confirm again.");
+
+            ClickOnWindow(gameHandle, confirm.X, confirm.Y);
+        }
 
         if (alreadyInWorld)
         {
@@ -302,10 +414,24 @@ public sealed class AutoLoginService : IAutoLoginService
 
         if (reading is null)
         {
-            // Scaled rather than clicked where it was measured. The rest of the login coordinates
-            // are raw 1080p values, but this one has a window to scale against by the time it runs,
-            // and on a 1440p client the unscaled point lands on the map instead of the bar.
-            var (fallbackX, fallbackY) = layout.ToScreen(Coords.DefaultSpawn.X, Coords.DefaultSpawn.Y);
+            // The fallback is a click at a fixed point on the spawn screen. If the character-select
+            // indicator is still lit, that screen is not up - the confirm click was lost to a lag
+            // spike - and the fixed point would land on the character tiles instead. Better to
+            // leave the game where it is and let the engine's recovery run than to click blind.
+            //
+            // Only where the indicator means what it says. On Russia Online the same red pixel is
+            // lit on the map screen, so it would veto the fallback on the very screen the fallback
+            // is for.
+            if (profile.CharSelectIndicatorExclusive && IsAtCharacterSelect())
+            {
+                _logger.Warning(
+                    "Auto-login: no spawn bar, and the character-select screen is still up. " +
+                    "Not clicking the fallback point - it would land on the character tiles.");
+                return;
+            }
+
+            var fallback = profile.SpawnBar.DefaultSpawn;
+            var (fallbackX, fallbackY) = layout.ToScreen(fallback.X, fallback.Y);
             _logger.Warning(
                 $"Auto-login: could not read the spawn bar. Clicking the fixed fallback point " +
                 $"({fallbackX}, {fallbackY}) - whichever spawn point that is for this player.");
@@ -338,17 +464,25 @@ public sealed class AutoLoginService : IAutoLoginService
     /// soon as the HUD is up, which means the game went straight into the world and there is no
     /// spawn screen to answer. Without that second exit the wait runs to the end and the fallback
     /// click lands in the world, on whatever happens to be under it.
+    ///
+    /// The timeout is the caller's because the two uses differ: the first look after a confirm
+    /// click is short, so a lost click is noticed and repeated, while the last one is long enough
+    /// for a slow machine to finish loading.
     /// </summary>
-    private async Task<(SpawnBarReading? Bar, bool AlreadyInWorld)> WaitForSpawnBarAsync(
+    private async Task<(SpawnBarReading? Bar, bool AlreadyInWorld)> WaitForSpawnScreenAsync(
         IntPtr gameHandle,
         SpawnBarLayout layout,
+        TimeSpan timeout,
         CancellationToken cancellationToken)
     {
         _logger.Info(
-            $"Auto-login: looking for the spawn bar - row y={layout.RowY}, centred on x={layout.CenterX}, " +
-            $"{layout.Pitch}px apart.");
+            $"Auto-login: looking for the spawn bar - row y={layout.RowY}, x={layout.CenterX}, " +
+            $"{layout.Pitch}px apart, " +
+            (layout.AlsoTryCentred
+                ? "fitted both left-aligned and centred."
+                : layout.LeftAligned ? "left-aligned." : "centred."));
 
-        var deadline = DateTime.UtcNow + SpawnBarTimeout;
+        var deadline = DateTime.UtcNow + timeout;
         var attempts = 0;
 
         while (DateTime.UtcNow < deadline && !cancellationToken.IsCancellationRequested)
@@ -371,13 +505,15 @@ public sealed class AutoLoginService : IAutoLoginService
             // Checked after the bar, not before: the spawn screen does not light the HUD pixel,
             // but the order still matters if that ever changes - a bar on screen is the stronger
             // evidence of the two, because it is the whole bar rather than one pixel.
-            if (IsPixelColor(Coords.HudPixel.X, Coords.HudPixel.Y, Coords.HudColor, Coords.HudTolerance))
+            var profile = ActiveProfile;
+            var hudColor = ((uint)profile.HudR << 16) | ((uint)profile.HudG << 8) | profile.HudB;
+            if (IsPixelColor(profile.HudPixel.X, profile.HudPixel.Y, hudColor, profile.HudTolerance))
             {
                 return (null, true);
             }
 
             await Task.Delay(1000, cancellationToken);
-            LogWaitProgress("the spawn bar", ++attempts, (int)SpawnBarTimeout.TotalSeconds);
+            LogWaitProgress("the spawn bar", ++attempts, (int)timeout.TotalSeconds);
         }
 
         return (null, false);
@@ -390,14 +526,17 @@ public sealed class AutoLoginService : IAutoLoginService
     /// </summary>
     private SpawnBarLayout ResolveSpawnBarLayout()
     {
+        var profile = ActiveProfile;
         var game = _windowService.FindGameWindow();
+
         if (game is null)
         {
             _logger.Warning("Auto-login: no game window to measure the spawn bar against. Using 1080p defaults.");
-            return SpawnBarLayout.Base;
         }
 
-        return SpawnBarLayout.ForWindow(game.Left, game.Top, game.Width, game.Height);
+        return SpawnBarLayout.ForWindow(
+            profile.SpawnBar,
+            game?.Left ?? 0, game?.Top ?? 0, game?.Width ?? 0, game?.Height ?? 0);
     }
 
     private PixelGrid? TryCaptureSpawnStrip(SpawnBarLayout layout)
@@ -444,7 +583,8 @@ public sealed class AutoLoginService : IAutoLoginService
 
         _logger.Info(
             $"Auto-login: spawn bar has {reading.Count} icon(s) on row y={reading.RowY} " +
-            $"(fit {reading.Confidence:F2}): {string.Join("  ", icons)}");
+            $"(fit {reading.Confidence:F2}, {(reading.LeftAligned ? "left-aligned" : "centred")}): " +
+            $"{string.Join("  ", icons)}");
 
         foreach (var icon in selection.Icons.Where(candidate => candidate.Id is null))
         {
@@ -469,16 +609,17 @@ public sealed class AutoLoginService : IAutoLoginService
     /// </summary>
     private async Task<bool> WaitForGameLoadAsync(CancellationToken cancellationToken)
     {
-        // Wait for the in-game HUD to appear
+        var profile = ActiveProfile;
+        var hudColor = ((uint)profile.HudR << 16) | ((uint)profile.HudG << 8) | profile.HudB;
         var loaded = false;
         var attempts = 0;
-        const int maxAttempts = 300; // up to 5 minutes
+        const int maxAttempts = 300;
 
-        _logger.Info($"Auto-login: waiting for in-game HUD (pixel {Coords.HudPixel.X},{Coords.HudPixel.Y})...");
+        _logger.Info($"Auto-login: waiting for in-game HUD (pixel {profile.HudPixel.X},{profile.HudPixel.Y})...");
 
         while (!loaded && attempts < maxAttempts)
         {
-            if (IsPixelColor(Coords.HudPixel.X, Coords.HudPixel.Y, Coords.HudColor, Coords.HudTolerance))
+            if (IsPixelColor(profile.HudPixel.X, profile.HudPixel.Y, hudColor, profile.HudTolerance))
             {
                 loaded = true;
                 break;
@@ -499,13 +640,13 @@ public sealed class AutoLoginService : IAutoLoginService
         return true;
     }
 
-    private (int selectX, int selectY, int confirmX, int confirmY) GetCharacterCoordinates(int character)
+    private static (int selectX, int selectY, int confirmX, int confirmY) GetCharacterCoordinates(int character, ProjectProfile profile)
     {
         return character switch
         {
-            2 => (Coords.Character2.X, Coords.Character2.Y, Coords.Character2Confirm.X, Coords.Character2Confirm.Y),
-            3 => (Coords.Character3.X, Coords.Character3.Y, Coords.Character3Confirm.X, Coords.Character3Confirm.Y),
-            _ => (Coords.Character1.X, Coords.Character1.Y, Coords.Character1Confirm.X, Coords.Character1Confirm.Y)
+            2 => (profile.Character2.X, profile.Character2.Y, profile.Character2Confirm.X, profile.Character2Confirm.Y),
+            3 => (profile.Character3.X, profile.Character3.Y, profile.Character3Confirm.X, profile.Character3Confirm.Y),
+            _ => (profile.Character1.X, profile.Character1.Y, profile.Character1Confirm.X, profile.Character1Confirm.Y)
         };
     }
 
