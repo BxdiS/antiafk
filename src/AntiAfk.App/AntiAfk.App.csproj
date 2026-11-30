@@ -37,7 +37,26 @@
   <PropertyGroup Condition="'$(Configuration)'=='Release'">
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>true</SelfContained>
-    <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- Globalization is deliberately NOT invariant.
+
+         InvariantGlobalization=true was set to trim the ICU data out of the single-file publish.
+         It does not trim anything - the self-contained exe measures the same 68 MB either way -
+         and it breaks the app on machines with more than one keyboard layout installed. WinForms
+         reads the input language's culture when it handles a layout change, and in invariant mode
+         that lookup throws:
+
+           CultureNotFoundException: Only the invariant culture is supported in
+           globalization-invariant mode. (Parameter 'culture')
+           1033 (0x0409) is an invalid culture identifier.
+
+         The exception surfaces as the default WinForms crash dialog over the log console, which
+         is what users reported on v1.2.0. Reproduced outside the app: with the setting on,
+         InputLanguage.CurrentInputLanguage.Culture throws; with it off, it returns en-US.
+
+         Leaving it off also means the app formats and parses numbers the way the user's Windows
+         does, which is what a Russian-locale user expects. Nothing in the app parses a number out
+         of user input, so there is no downside to that. -->
+    <InvariantGlobalization>false</InvariantGlobalization>
     <!-- The release asset must stay a single portable file: the README promises one .exe, and
          GitHubUpdateService applies updates by moving the downloaded AntiAFK.exe over the running
          one. A plain self-contained publish emits ~247 loose files, so the uploaded exe alone
