@@ -91,6 +91,12 @@ public sealed class AutoLoginService : IAutoLoginService
     /// the moment the click lands.
     private static readonly TimeSpan SpawnScreenTimeout = TimeSpan.FromSeconds(12);
 
+    /// How long the last confirm attempt waits. Longer than the retries on purpose: by then the
+    /// click has been sent three times, so a screen that is still missing is more likely a slow
+    /// load than a lost click, and giving up early would abandon a machine that was about to
+    /// arrive.
+    private static readonly TimeSpan SpawnScreenFinalTimeout = TimeSpan.FromSeconds(30);
+
     /// How many confirm clicks to send before giving up on the spawn screen. Three attempts over
     /// twelve seconds each covers a stall; more than that means the click is landing somewhere
     /// else, and repeating it will not help.
@@ -378,8 +384,10 @@ public sealed class AutoLoginService : IAutoLoginService
 
         for (var attempt = 1; attempt <= ConfirmClickAttempts; attempt++)
         {
+            var timeout = attempt == ConfirmClickAttempts ? SpawnScreenFinalTimeout : SpawnScreenTimeout;
+
             (reading, alreadyInWorld) = await WaitForSpawnScreenAsync(
-                gameHandle, layout, SpawnScreenTimeout, cancellationToken);
+                gameHandle, layout, timeout, cancellationToken);
 
             if (reading is not null || alreadyInWorld)
             {
@@ -392,7 +400,7 @@ public sealed class AutoLoginService : IAutoLoginService
             }
 
             _logger.Warning(
-                $"Auto-login: no spawn screen {SpawnScreenTimeout.TotalSeconds:F0}s after confirming " +
+                $"Auto-login: no spawn screen {timeout.TotalSeconds:F0}s after confirming " +
                 $"(attempt {attempt} of {ConfirmClickAttempts}). Clicking confirm again.");
 
             ClickOnWindow(gameHandle, confirm.X, confirm.Y);
