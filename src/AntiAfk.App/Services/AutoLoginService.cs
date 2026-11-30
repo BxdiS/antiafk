@@ -82,6 +82,21 @@ public sealed class AutoLoginService : IAutoLoginService
     /// How long the character-select screen is left alone before the first click.
     private static readonly TimeSpan CharacterSelectSettle = TimeSpan.FromSeconds(3);
 
+    /// How long to wait after clicking a character tile, before clicking the confirm button that
+    /// appears in response. The screen does not change here, so there is nothing to poll for.
+    private static readonly TimeSpan CharacterSelectClickSettle = TimeSpan.FromSeconds(4);
+
+    /// How long to wait for the character-select indicator to go out after a click that should
+    /// have left that screen. The game lags - a click can land while the client is still busy and
+    /// do nothing at all - so the screen is asked rather than assumed, and the click is repeated
+    /// while the indicator is still lit.
+    private static readonly TimeSpan CharacterSelectLeaveTimeout = TimeSpan.FromSeconds(12);
+
+    /// How many times a click that should have left character select is repeated before giving up
+    /// on it. Three attempts over twelve seconds covers a stall; more than that means the click is
+    /// landing somewhere else, and repeating it will not help.
+    private const int CharacterSelectClickAttempts = 3;
+
     /// How long to keep looking for the spawn bar after the character has been confirmed. The map
     /// screen fades in, and on a slow machine it is not there the moment the confirm click lands.
     private static readonly TimeSpan SpawnBarTimeout = TimeSpan.FromSeconds(20);
@@ -309,13 +324,86 @@ public sealed class AutoLoginService : IAutoLoginService
 
         var (selectX, selectY, confirmX, confirmY) = GetCharacterCoordinates(character, profile);
 
+        // Selecting a character does not leave the screen - the confirm button appears on it - so
+        // this click is followed by a plain settle. Confirming does leave it, and that is the one
+        // worth checking: the old code slept five seconds and went looking for the spawn bar
+        // whether or not the click had done anything. On a lag spike it had not, so the spawn
+        // search ran against the character screen and, finding no bar, clicked the fallback point
+        // on top of the character tiles.
         _logger.Info($"Selecting character {character}: click ({selectX},{selectY})");
         ClickOnWindow(gameHandle, selectX, selectY);
-        await Task.Delay(4000, cancellationToken);
+        await Task.Delay(CharacterSelectClickSettle, cancellationToken);
 
         _logger.Info($"Confirming character {character}: click ({confirmX},{confirmY})");
-        ClickOnWindow(gameHandle, confirmX, confirmY);
-        await Task.Delay(5000, cancellationToken);
+        await ClickUntilCharacterSelectLeavesAsync(
+            gameHandle, confirmX, confirmY, "confirming the character", cancellationToken);
+    }
+
+    /// <summary>
+    /// Whether the character-select screen is on screen, read from the active project's indicator
+    /// pixel. The same check StateDetector makes, kept here because this service has no detector -
+    /// it only has the profile and a pixel reader.
+    /// </summary>
+    private bool IsAtCharacterSelect()
+    {
+        var profile = ActiveProfile;
+        var color = ((uint)profile.CharSelectR << 16) | ((uint)profile.CharSelectG << 8) | profile.CharSelectB;
+        return IsPixelColor(
+            profile.CharSelectPixel.X, profile.CharSelectPixel.Y, color, profile.CharSelectTolerance);
+    }
+
+    /// <summary>
+    /// Clicks a position that should take the game off the character-select screen, and repeats it
+    /// while the screen's indicator is still lit.
+    ///
+    /// The indicator is the same pixel <see cref="IsAtCharacterSelect"/> reads, so this is the
+    /// question the rest of the app already asks - "are we still on character select" - used as
+    /// the acknowledgement of a click instead of a fixed sleep. A click that lands while the
+    /// client is stalled does nothing, and the only way to tell that from a click that worked is
+    /// to look at the screen afterwards.
+    ///
+    /// Returns whether the screen changed. A false return is not fatal: the caller carries on to
+    /// the spawn search, which has its own timeout and its own fallback, and the engine's state
+    /// recovery runs after that either way. It is logged as a warning because it is the one case
+    /// where the sequence is about to work on a screen it did not expect.
+    /// </summary>
+    private async Task<bool> ClickUntilCharacterSelectLeavesAsync(
+        IntPtr gameHandle,
+        int x,
+        int y,
+        string what,
+        CancellationToken cancellationToken)
+    {
+        for (var attempt = 1; attempt <= CharacterSelectClickAttempts; attempt++)
+        {
+            ClickOnWindow(gameHandle, x, y);
+
+            var deadline = DateTime.UtcNow + CharacterSelectLeaveTimeout;
+            while (DateTime.UtcNow < deadline && !cancellationToken.IsCancellationRequested)
+            {
+                await Task.Delay(500, cancellationToken);
+
+                if (!IsAtCharacterSelect())
+                {
+                    _logger.Info($"Auto-login: character-select screen left after {what} (attempt {attempt}).");
+                    return true;
+                }
+            }
+
+            if (cancellationToken.IsCancellationRequested)
+            {
+                break;
+            }
+
+            _logger.Warning(
+                $"Auto-login: still on character select {CharacterSelectLeaveTimeout.TotalSeconds:F0}s " +
+                $"after {what} (attempt {attempt} of {CharacterSelectClickAttempts}). Clicking again.");
+        }
+
+        _logger.Warning(
+            $"Auto-login: character-select screen did not change after {CharacterSelectClickAttempts} " +
+            $"attempts at {what}. Carrying on - the spawn search will time out and fall back.");
+        return false;
     }
 
     /// <summary>
@@ -340,6 +428,18 @@ public sealed class AutoLoginService : IAutoLoginService
 
         if (reading is null)
         {
+            // The fallback is a click at a fixed point on the spawn screen. If the character-select
+            // indicator is still lit, that screen is not up - the confirm click was lost to a lag
+            // spike - and the fixed point would land on the character tiles instead. Better to
+            // leave the game where it is and let the engine's recovery run than to click blind.
+            if (IsAtCharacterSelect())
+            {
+                _logger.Warning(
+                    "Auto-login: no spawn bar, and the character-select screen is still up. " +
+                    "Not clicking the fallback point - it would land on the character tiles.");
+                return;
+            }
+
             var fallback = profile.SpawnBar.DefaultSpawn;
             var (fallbackX, fallbackY) = layout.ToScreen(fallback.X, fallback.Y);
             _logger.Warning(
