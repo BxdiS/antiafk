@@ -6,9 +6,15 @@
 // and paste the lines it emits into SpawnIconCatalog.
 //
 //   dotnet run --project tools/GenerateSpawnIcons -- <screenshot.png|folder> [more...] [--crops <dir>] [--project majestic|russia_online]
+//   dotnet run --project tools/GenerateSpawnIcons -- --synthetic <count> [--project ...]
 //
 // Also prints the per-position numbers the detector worked from, which is what to look at when a
 // screenshot does not detect: it says whether a slot was missed for want of a disc or a glyph.
+//
+// --synthetic builds a bar of <count> icons out of the catalog's own glyphs and runs the detector
+// over it. It is how a bar with more icons than any screenshot shows gets checked: the real
+// screenshots hold two icons, and a two-icon bar cannot tell a left-aligned bar from a centred
+// one, so the counts where the two disagree are the ones worth testing.
 
 using System.Drawing;
 using AntiAfk.Core.Constants;
@@ -19,9 +25,22 @@ using AntiAfk.Infrastructure.Services;
 var inputs = new List<string>();
 string? cropDirectory = null;
 var project = GameConstants.DefaultProject;
+var syntheticCount = 0;
 
 for (var i = 0; i < args.Length; i++)
 {
+    if (args[i] is "--synthetic" or "-s")
+    {
+        if (i + 1 >= args.Length || !int.TryParse(args[i + 1], out syntheticCount) || syntheticCount < 1)
+        {
+            Console.Error.WriteLine("--synthetic needs an icon count of 1 or more.");
+            return 2;
+        }
+
+        i++;
+        continue;
+    }
+
     if (args[i] is "--crops" or "-c")
     {
         if (i + 1 >= args.Length)
@@ -49,15 +68,25 @@ for (var i = 0; i < args.Length; i++)
     inputs.Add(args[i]);
 }
 
-if (inputs.Count == 0)
+if (inputs.Count == 0 && syntheticCount == 0)
 {
     Console.Error.WriteLine(
         "Usage: dotnet run --project tools/GenerateSpawnIcons -- <screenshot.png|folder> [...] [--crops <dir>] [--project majestic|russia_online]");
+    Console.Error.WriteLine(
+        "       dotnet run --project tools/GenerateSpawnIcons -- --synthetic <count> [--project majestic|russia_online]");
     return 2;
 }
 
 var profile = ProjectProfile.ForProject(project);
 Console.WriteLine($"Project: {profile.Id}");
+
+if (syntheticCount > 0)
+{
+    Console.WriteLine();
+    Console.WriteLine($"=== synthetic bar, {syntheticCount} icon(s) ===");
+    ReportSynthetic(syntheticCount, profile);
+    return 0;
+}
 
 var files = new List<string>();
 foreach (var input in inputs)
@@ -102,8 +131,11 @@ static void Report(string file, string? cropDirectory, ProjectProfile profile)
     var grid = ScreenCaptureService.ToPixelGrid(bitmap, 0, 0);
 
     Console.WriteLine(
-        $"{bitmap.Width}x{bitmap.Height}: expecting the bar centred on x={layout.CenterX}, row y={layout.RowY}, " +
-        $"pitch {layout.Pitch}, disc {layout.Diameter}, glyph box {layout.GlyphBox}");
+        $"{bitmap.Width}x{bitmap.Height}: expecting the bar at x={layout.CenterX}, row y={layout.RowY}, " +
+        $"pitch {layout.Pitch}, disc {layout.Diameter}, glyph box {layout.GlyphBox}, " +
+        (layout.AlsoTryCentred
+            ? "fitted both left-aligned and centred"
+            : layout.LeftAligned ? "left-aligned" : "centred"));
 
     var strip = Crop(grid, layout);
     ScanBarExtent(strip, layout);
@@ -129,7 +161,9 @@ static void Report(string file, string? cropDirectory, ProjectProfile profile)
         return;
     }
 
-    Console.WriteLine($"Detected {reading.Count} icon(s) on row y={reading.RowY}, fit {reading.Confidence:F2}.");
+    Console.WriteLine(
+        $"Detected {reading.Count} icon(s) on row y={reading.RowY}, fit {reading.Confidence:F2}, " +
+        $"{(reading.LeftAligned ? "left-aligned" : "centred")}.");
     Console.WriteLine();
 
     // Named through SpawnSelector with the shipped priority list rather than the catalog directly,
@@ -214,7 +248,7 @@ static void DumpRow(PixelGrid strip, SpawnBarLayout layout, int rowY)
 
     foreach (var probe in probes.OrderByDescending(candidate => candidate.Score).Take(20))
     {
-        var verdict = probe.Score >= SpawnBarDetector.MinSlotScore ? "icon" : "-";
+        var verdict = probe.Score >= layout.MinSlotScore ? "icon" : "-";
         Console.WriteLine(
             $"  x={probe.CenterX,5} score={probe.Score:F2} glyph={probe.GlyphRatio:P1} " +
             $"disc={probe.DiscRatio:P1}  {verdict}");
@@ -520,16 +554,153 @@ static void SaveCrop(string sourceFile, string cropDirectory, SpawnIconHit icon,
 
 // One source line per row of the icon, so the table in SpawnIconCatalog stays something a person
 // can look at: the shape of the glyph is visible in the shape of the digits.
+//
+// The id list is left as a placeholder to fill in by hand: the tool knows the picture, not which
+// spawn point the game draws with it. The shape below is what SpawnIconCatalog actually takes, so
+// the block pastes in and compiles as it stands.
 static string EmitTemplate(string glyph, SpawnIconSignature signature)
 {
     var hex = signature.ToHex();
     var rows = Enumerable.Range(0, SpawnIconSignature.Grid)
         .Select(row => hex.Substring(row * SpawnIconSignature.Grid, SpawnIconSignature.Grid))
-        .Select((row, index) => $"            \"{row}\"" + (index == SpawnIconSignature.Grid - 1 ? "))," : " +"));
+        .Select((row, index) => $"                    \"{row}\"" + (index == SpawnIconSignature.Grid - 1 ? ")" : " +"));
 
-    return $"        new SpawnIconTemplate(\n            \"{glyph}\",\n            [\"\"],\n"
-           + "            SpawnIconSignature.FromHex(\n"
-           + string.Join('\n', rows);
+    return $"        new SpawnIconTemplate(\n            \"{glyph}\",\n            [\"TODO\"],\n"
+           + "            [\n                SpawnIconSignature.FromHex(\n"
+           + string.Join('\n', rows)
+           + "\n            ]),";
+}
+
+// Builds a bar of <count> icons out of the catalog's own glyphs and runs the detector over it.
+//
+// The point is the counts no screenshot covers. A two-icon bar fits a left-aligned bar and a
+// centred one identically, so it cannot tell them apart; one icon and three or more can. This
+// draws the bar both ways and reports which arrangement the detector picked, which is the check
+// that a project whose anchoring is still a guess does not misplace clicks on a longer bar.
+static void ReportSynthetic(int count, ProjectProfile profile)
+{
+    var layout = SpawnBarLayout.ForWindow(profile.SpawnBar, 0, 0, GameConstants.BaseWidth, GameConstants.BaseHeight);
+
+    // Glyphs are drawn from the catalog so the bar looks like a real one: same size, same
+    // spacing, same background. Only the arrangement differs between the two runs.
+    //
+    // The project's own glyphs, not the whole catalog: the two projects draw at different
+    // densities and are read with different glyph gates, so a Majestic glyph on a Russia Online
+    // bar would be rejected for being too sparse and the test would report a detector fault that
+    // is really a mismatched fixture.
+    var ownGlyphs = SpawnIconCatalog.All
+        .Where(template => template.Glyph.StartsWith("ro_", StringComparison.Ordinal) == (profile.Id == "russia_online"))
+        .Select(template => template.References[0])
+        .ToArray();
+
+    var glyphs = ownGlyphs.Length > 0
+        ? ownGlyphs
+        : SpawnIconCatalog.All.Select(template => template.References[0]).ToArray();
+
+    if (glyphs.Length == 0)
+    {
+        Console.WriteLine("The icon catalog is empty, so there is nothing to draw a bar from.");
+        return;
+    }
+
+    foreach (var leftAligned in new[] { true, false })
+    {
+        var arrangement = layout with { LeftAligned = leftAligned, AlsoTryCentred = true };
+        var grid = DrawSyntheticBar(arrangement, count, glyphs);
+        var strip = Crop(grid, arrangement);
+        var reading = SpawnBarDetector.Detect(strip, arrangement);
+
+        var drawn = leftAligned ? "left-aligned" : "centred";
+        if (reading is null)
+        {
+            Console.WriteLine($"  drawn {drawn}: NOT DETECTED");
+            continue;
+        }
+
+        var read = reading.LeftAligned ? "left-aligned" : "centred";
+        var verdict = reading.Count == count && reading.LeftAligned == leftAligned ? "ok" : "MISMATCH";
+        Console.WriteLine(
+            $"  drawn {drawn}: read {reading.Count} icon(s) as {read}, fit {reading.Confidence:F2} - {verdict}");
+    }
+}
+
+// A full-size frame with the bar painted on it: a dark panel under the icons, the glyphs on top.
+// The panel is what the detector's background gate reads, so it has to be there for the fit to
+// behave the way it does on a real screenshot.
+static PixelGrid DrawSyntheticBar(SpawnBarLayout layout, int count, SpawnIconSignature[] glyphs)
+{
+    var width = GameConstants.BaseWidth;
+    var height = GameConstants.BaseHeight;
+    var rgb = new byte[width * height * 3];
+
+    // A mid-grey map behind everything, so the panel has something to stand out against.
+    for (var i = 0; i < rgb.Length; i += 3)
+    {
+        rgb[i] = 70;
+        rgb[i + 1] = 70;
+        rgb[i + 2] = 70;
+    }
+
+    var first = layout.SlotCenterX(0, count);
+    var last = layout.SlotCenterX(count - 1, count);
+    var panelLeft = first - layout.Pitch / 2;
+    var panelRight = last + layout.Pitch / 2;
+    var panelTop = layout.RowY - layout.Diameter / 2;
+    var panelBottom = layout.RowY + layout.Diameter / 2;
+
+    for (var y = Math.Max(0, panelTop); y <= Math.Min(height - 1, panelBottom); y++)
+    {
+        for (var x = Math.Max(0, panelLeft); x <= Math.Min(width - 1, panelRight); x++)
+        {
+            var offset = (y * width + x) * 3;
+            rgb[offset] = 30;
+            rgb[offset + 1] = 30;
+            rgb[offset + 2] = 30;
+        }
+    }
+
+    for (var index = 0; index < count; index++)
+    {
+        var centerX = layout.SlotCenterX(index, count);
+        var glyph = glyphs[index % glyphs.Length];
+        PaintGlyph(rgb, width, height, centerX, layout.RowY, layout.GlyphBox, glyph);
+    }
+
+    return new PixelGrid(0, 0, width, height, rgb);
+}
+
+// Paints a signature back into pixels: each of its 16x16 cells becomes a block of the glyph box,
+// at the whiteness the cell recorded. Enough to be recognised by the same code that read it.
+static void PaintGlyph(byte[] rgb, int width, int height, int centerX, int centerY, int boxSize, SpawnIconSignature glyph)
+{
+    var hex = glyph.ToHex();
+    var left = centerX - boxSize / 2;
+    var top = centerY - boxSize / 2;
+
+    for (var cellY = 0; cellY < SpawnIconSignature.Grid; cellY++)
+    {
+        for (var cellX = 0; cellX < SpawnIconSignature.Grid; cellX++)
+        {
+            var level = Convert.ToInt32(hex[cellY * SpawnIconSignature.Grid + cellX].ToString(), 16);
+            var value = (byte)(level * 255 / (SpawnIconSignature.Levels - 1));
+
+            var x0 = left + cellX * boxSize / SpawnIconSignature.Grid;
+            var x1 = left + (cellX + 1) * boxSize / SpawnIconSignature.Grid;
+            var y0 = top + cellY * boxSize / SpawnIconSignature.Grid;
+            var y1 = top + (cellY + 1) * boxSize / SpawnIconSignature.Grid;
+
+            for (var y = Math.Max(0, y0); y < Math.Min(height, y1); y++)
+            {
+                for (var x = Math.Max(0, x0); x < Math.Min(width, x1); x++)
+                {
+                    var offset = (y * width + x) * 3;
+                    rgb[offset] = value;
+                    rgb[offset + 1] = value;
+                    rgb[offset + 2] = value;
+                }
+            }
+        }
+    }
 }
 
 static string Indent(string text) =>

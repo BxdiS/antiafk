@@ -381,8 +381,11 @@ public sealed class AutoLoginService : IAutoLoginService
         CancellationToken cancellationToken)
     {
         _logger.Info(
-            $"Auto-login: looking for the spawn bar - row y={layout.RowY}, centred on x={layout.CenterX}, " +
-            $"{layout.Pitch}px apart.");
+            $"Auto-login: looking for the spawn bar - row y={layout.RowY}, x={layout.CenterX}, " +
+            $"{layout.Pitch}px apart, " +
+            (layout.AlsoTryCentred
+                ? "fitted both left-aligned and centred."
+                : layout.LeftAligned ? "left-aligned." : "centred."));
 
         var deadline = DateTime.UtcNow + SpawnBarTimeout;
         var attempts = 0;
@@ -485,7 +488,8 @@ public sealed class AutoLoginService : IAutoLoginService
 
         _logger.Info(
             $"Auto-login: spawn bar has {reading.Count} icon(s) on row y={reading.RowY} " +
-            $"(fit {reading.Confidence:F2}): {string.Join("  ", icons)}");
+            $"(fit {reading.Confidence:F2}, {(reading.LeftAligned ? "left-aligned" : "centred")}): " +
+            $"{string.Join("  ", icons)}");
 
         foreach (var icon in selection.Icons.Where(candidate => candidate.Id is null))
         {

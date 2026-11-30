@@ -127,12 +127,21 @@ public sealed class ProjectProfile
         MapMenuTolerance = 40,
         ProjectButton = GameConstants.ProjectRussiaOnline,
         MarketplaceIcon = (1026, 174),
-        // The RO bar is anchored at the left, not centred. Icons pack rightwards from x=935 at
-        // pitch 50 — 2 icons at 935/985, 3 at 935/985/1035 — measured on ro-spawn.png through
-        // GenerateSpawnIcons. The strip is a translucent panel over the map, subtler than
-        // Majestic's discs, and glyphs are drawn light grey (~140), not white, so background
-        // and glyph gates both loosen. MinGlyphRatio filters the 5-9% map noise between icons
-        // out; real icons show 25-48%.
+        // The RO bar is a translucent panel over the map, subtler than Majestic's discs, and its
+        // glyphs are drawn light grey (~140), not white, so the background and glyph gates both
+        // loosen. MinGlyphRatio filters the 5-9% map noise between icons out; real icons show
+        // 25-48%.
+        //
+        // Where the bar is anchored is NOT settled. The only screenshots available hold two
+        // icons, and a two-icon bar fits a left-aligned bar (935/985) and a centred one (960±25)
+        // identically - the panel measured on ro-spawn.png spans 908..1011, centred on 959.5, so
+        // it is consistent with both. An earlier note here claimed a third icon at 1035; that was
+        // the map shadow past the panel's right edge, which the luminance gate now rejects.
+        //
+        // So both arrangements are fitted and the pixels pick: AlsoTryCentred. On a two-icon bar
+        // the two agree and nothing changes; on one icon or three or more they disagree, and the
+        // fit that actually matches the screen wins. The log line says which one it was, so a
+        // screenshot of a 1- or 3-icon bar confirms the anchoring without a code change.
         SpawnBar = new SpawnBarSpec
         {
             CenterX = 935,
@@ -146,6 +155,7 @@ public sealed class ProjectProfile
             MaxIcons = 7,
             CircularBackground = false,
             LeftAligned = true,
+            AlsoTryCentred = true,
             // Actual strip pixels sit at luminance 30-50; map shadows on either side reach 100+.
             // 140 (initial guess) caught the shadows too, so a position past the bar's right edge
             // scored disc ≈ 100% and looked like a third icon. 80 keeps only the strip itself.

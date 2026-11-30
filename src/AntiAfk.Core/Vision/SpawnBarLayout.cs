@@ -21,6 +21,7 @@ public sealed record SpawnBarLayout
     public required int MaxIcons { get; init; }
     public required bool CircularBackground { get; init; }
     public required bool LeftAligned { get; init; }
+    public required bool AlsoTryCentred { get; init; }
 
     public required int DiscMaxLuminance { get; init; }
     public required double MinDiscRatio { get; init; }
@@ -45,14 +46,24 @@ public sealed record SpawnBarLayout
     /// being a few pixels off, which the detector searches for rather than assuming.
     public int RowSearchMargin => Math.Max(8, Diameter / 8);
 
+    /// Left edge of the captured strip. When both alignments are being tried the strip has to
+    /// cover the wider of the two, which is the centred one - it reaches half a bar further left
+    /// than a left-aligned bar does.
     public int StripLeft =>
-        LeftAligned
+        LeftAligned && !AlsoTryCentred
             ? CenterX - Pitch
             : CenterX - (MaxIcons * Pitch) / 2 - Pitch / 2;
 
     public int StripTop => RowY - Diameter / 2 - RowSearchMargin;
 
-    public int StripWidth => MaxIcons * Pitch + Pitch;
+    /// Wide enough for the whole bar plus a flank on each side, under whichever alignment is in
+    /// play. With both, that is the union of the two: from the centred bar's left flank to the
+    /// left-aligned bar's right flank, plus half a pitch so that right flank is fully inside the
+    /// strip rather than clipped by its own edge.
+    public int StripWidth =>
+        LeftAligned && AlsoTryCentred
+            ? MaxIcons * Pitch + (MaxIcons * Pitch) / 2 + Pitch
+            : MaxIcons * Pitch + Pitch;
 
     public int StripHeight => Diameter + RowSearchMargin * 2;
 
@@ -91,6 +102,7 @@ public sealed record SpawnBarLayout
             MaxIcons = spec.MaxIcons,
             CircularBackground = spec.CircularBackground,
             LeftAligned = spec.LeftAligned,
+            AlsoTryCentred = spec.AlsoTryCentred,
             DiscMaxLuminance = spec.DiscMaxLuminance,
             MinDiscRatio = spec.MinDiscRatio,
             MinSlotScore = spec.MinSlotScore,
@@ -112,4 +124,9 @@ public sealed record SpawnBarLayout
         LeftAligned
             ? CenterX + index * Pitch
             : CenterX + (int)Math.Round((index - (count - 1) / 2.0) * Pitch);
+
+    /// The same bar read as if it were centred. Only meaningful when <see cref="AlsoTryCentred"/>;
+    /// the strip is left as it is, because it already covers both arrangements.
+    public SpawnBarLayout Centred =>
+        LeftAligned ? this with { LeftAligned = false, AlsoTryCentred = false } : this;
 }

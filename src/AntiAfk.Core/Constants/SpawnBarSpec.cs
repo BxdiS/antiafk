@@ -34,6 +34,14 @@ public sealed record SpawnBarSpec
     /// slots are centred symmetrically around CenterX.
     public bool LeftAligned { get; init; }
 
+    /// True: the detector also fits the bar as if it were centred on CenterX, and keeps whichever
+    /// arrangement scores better. For a project whose anchoring has not been confirmed against a
+    /// bar of an odd icon count, this is what stops a wrong guess from silently misplacing every
+    /// click: a two-icon bar fits both ways identically, but one icon or three or more do not, so
+    /// the pixels decide instead of the assumption. Costs one extra pass over the same cached
+    /// probes.
+    public bool AlsoTryCentred { get; init; }
+
     // Background darkness gates.
     public int DiscMaxLuminance { get; init; } = 110;
     public double MinDiscRatio { get; init; } = 0.70;

@@ -11,8 +11,15 @@ public sealed record SpawnIconHit(
     double GlyphRatio,
     double DiscRatio);
 
-/// The bar as it was found on screen: which icons, and how convincing the fit was.
-public sealed record SpawnBarReading(IReadOnlyList<SpawnIconHit> Icons, int RowY, double Confidence)
+/// The bar as it was found on screen: which icons, how convincing the fit was, and which
+/// arrangement of the bar it was read as. The last one matters when a project's anchoring is not
+/// known for certain - it is the answer to "was this a left-aligned bar or a centred one", and
+/// the log line that turns a later screenshot into a confirmation.
+public sealed record SpawnBarReading(
+    IReadOnlyList<SpawnIconHit> Icons,
+    int RowY,
+    double Confidence,
+    bool LeftAligned)
 {
     public int Count => Icons.Count;
 }
@@ -58,8 +65,29 @@ public static class SpawnBarDetector
     /// </summary>
     public static SpawnBarReading? Detect(PixelGrid strip, SpawnBarLayout layout)
     {
+        // One cache for both passes: the probes are the same pixels either way, and a centred fit
+        // asks about positions a left-aligned one already looked at.
         var scores = new Dictionary<(int RowY, int CenterX), SpawnSlotProbe>();
 
+        var best = Fit(strip, layout, scores);
+
+        if (layout.AlsoTryCentred)
+        {
+            var centred = Fit(strip, layout.Centred, scores);
+            if (centred is not null && (best is null || centred.Confidence > best.Confidence))
+            {
+                best = centred;
+            }
+        }
+
+        return best;
+    }
+
+    private static SpawnBarReading? Fit(
+        PixelGrid strip,
+        SpawnBarLayout layout,
+        Dictionary<(int RowY, int CenterX), SpawnSlotProbe> scores)
+    {
         SpawnBarReading? best = null;
 
         for (var offset = -layout.RowSearchMargin; offset <= layout.RowSearchMargin; offset += RowSearchStep)
@@ -157,7 +185,7 @@ public static class SpawnBarDetector
                 slot.DiscRatio);
         }
 
-        return new SpawnBarReading(icons, rowY, weakest - strongestFlank);
+        return new SpawnBarReading(icons, rowY, weakest - strongestFlank, layout.LeftAligned);
     }
 
     /// <summary>
