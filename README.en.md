@@ -7,7 +7,7 @@
 
 Keeps your character active so the server doesn't kick you for being idle.
 
-Built for **Majestic RP** and its child server **Russia Online**, both supported today. **GTA5RP** is coming in 2.0.0 — see the [roadmap](ROADMAP.md).
+Built for **Majestic RP** and **Russia Online**, both supported today. **GTA5RP** is coming in 2.0.0 — see the [roadmap](ROADMAP.md).
 
 ## Download
 

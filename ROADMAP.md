@@ -22,7 +22,7 @@ The 100% display scaling and 16:9 borderless requirements in the README come fro
 
 ## v1.2.0 — Russia Online
 
-Majestic RP runs a child server, Russia Online — the same mod with slightly different UI flow. Before choosing a server, the launcher now shows a project picker: Majestic or Russia Online. Once the project is chosen, the rest of the login is identical.
+Majestic RP and Russia Online share one launcher and one mod, with slightly different UI flow. Before choosing a server, the launcher now shows a project picker: Majestic or Russia Online. Once the project is chosen, the rest of the login is identical.
 
 - [x] Read an optional `AntiAFK.json` next to the executable, in the shape `docs/config.example.json` documents. Every section can be left out, and a file that is malformed, misspelled or full of impossible values logs what is wrong and falls back to the built-in defaults rather than stopping the app from starting.
 - [x] Persist what the settings window changes. On first Save, writes AntiAFK.json with the current full configuration. After that, the file is never touched — a hand-written config keeps its comments and hand edits. Survives an auto-update because the update replaces only the exe.
