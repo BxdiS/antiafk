@@ -26,9 +26,14 @@ Majestic RP runs a child server, Russia Online — the same mod with slightly di
 
 - [x] Read an optional `AntiAFK.json` next to the executable, in the shape `docs/config.example.json` documents. Every section can be left out, and a file that is malformed, misspelled or full of impossible values logs what is wrong and falls back to the built-in defaults rather than stopping the app from starting.
 - [x] Persist what the settings window changes. On first Save, writes AntiAFK.json with the current full configuration. After that, the file is never touched — a hand-written config keeps its comments and hand edits. Survives an auto-update because the update replaces only the exe.
-- [ ] Project picker on Start: prompt the user for Majestic or Russia Online before beginning the cycle. A balloon tip confirms the choice and points to Settings for persistence.
-- [ ] Default project in config and Settings window, so the picker is skipped on subsequent starts.
-- [ ] Click the project button at the correct coordinate before proceeding to the server list.
+- [x] Project picker on Start: prompt the user for Majestic or Russia Online before beginning the cycle. A balloon tip confirms the choice and points to Settings for persistence.
+- [x] Default project in config and Settings window, so the picker is skipped on subsequent starts.
+- [x] Click the project button at the correct coordinate before proceeding to the server list.
+- [x] Per-project coordinates and colours: character select, pre-start menu, HUD, character slots, ESC menu, marketplace icon, spawn bar. `ProjectProfile` holds them; adding a third project is one more instance.
+- [x] Read the Russia Online spawn bar. It is a different shape from Majestic's — one continuous panel, smaller icons, light grey glyphs — so the detector takes its sizes, spacing and thresholds from the project profile.
+- [ ] Confirm where the Russia Online bar is anchored. The screenshots available hold two icons, and a two-icon bar fits a left-aligned bar and a centred one identically. The detector currently fits both and keeps whichever matches the screen, so a wrong guess cannot misplace a click — but a screenshot of a one-icon or three-icon bar would settle it and let the second pass go.
+- [ ] Reference glyphs for the rest of the Russia Online spawn points. `exit_point`, `personal_apartment` and `organization` are recognised; `personal_house`, `family_house`, `family_mansion`, `family_office` and `starting_spawn` come back as `unknown` on that project until someone captures them.
+- [ ] Character 2 and 3 selection. The engine always logs in on slot 1, so the slot-2 and slot-3 paths — including the Russia Online "character 2 not created" probe — are unreachable and untested. Needs a setting for which slot to use, and a check of the slot-3 probe against the live screen.
 
 Restarting after a crash rather than dying quietly in the tray was on this list and shipped in v1.1.x: five attempts with exponential backoff, then it stops and says why.
 
