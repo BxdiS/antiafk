@@ -11,6 +11,12 @@ public sealed class ProjectProfile
     public required byte CharSelectB { get; init; }
     public int CharSelectTolerance { get; init; } = 40;
 
+    /// True when the character-select indicator is lit on that screen and nowhere else, so its
+    /// absence proves the game has moved on. Majestic's pink accent is unique to character select;
+    /// Russia Online's red is also lit on the map screen, which makes "the indicator is still up"
+    /// useless as an acknowledgement of a click there - it stays true for the whole spawn screen.
+    public bool CharSelectIndicatorExclusive { get; init; } = true;
+
     // Pre-start menu pixel ("click LMB to play") and expected colour.
     public required (int X, int Y) PreStartPixel { get; init; }
     public required byte PreStartR { get; init; }
@@ -102,6 +108,10 @@ public sealed class ProjectProfile
         CharSelectR = 0xC8,
         CharSelectG = 0x3D,
         CharSelectB = 0x3D,
+        // The same red is lit on the map screen, so this pixel says "character select or later",
+        // not "character select". Anything that needs to know the screen has changed has to look
+        // at the spawn bar or the HUD instead.
+        CharSelectIndicatorExclusive = false,
         PreStartPixel = (496, 309),
         PreStartR = 0xC8,
         PreStartG = 0x3D,

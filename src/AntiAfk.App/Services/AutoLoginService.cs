@@ -86,20 +86,15 @@ public sealed class AutoLoginService : IAutoLoginService
     /// appears in response. The screen does not change here, so there is nothing to poll for.
     private static readonly TimeSpan CharacterSelectClickSettle = TimeSpan.FromSeconds(4);
 
-    /// How long to wait for the character-select indicator to go out after a click that should
-    /// have left that screen. The game lags - a click can land while the client is still busy and
-    /// do nothing at all - so the screen is asked rather than assumed, and the click is repeated
-    /// while the indicator is still lit.
-    private static readonly TimeSpan CharacterSelectLeaveTimeout = TimeSpan.FromSeconds(12);
+    /// How long to wait for the spawn screen after a confirm click before deciding the click was
+    /// lost and sending it again. The map screen fades in, and on a slow machine it is not there
+    /// the moment the click lands.
+    private static readonly TimeSpan SpawnScreenTimeout = TimeSpan.FromSeconds(12);
 
-    /// How many times a click that should have left character select is repeated before giving up
-    /// on it. Three attempts over twelve seconds covers a stall; more than that means the click is
-    /// landing somewhere else, and repeating it will not help.
-    private const int CharacterSelectClickAttempts = 3;
-
-    /// How long to keep looking for the spawn bar after the character has been confirmed. The map
-    /// screen fades in, and on a slow machine it is not there the moment the confirm click lands.
-    private static readonly TimeSpan SpawnBarTimeout = TimeSpan.FromSeconds(20);
+    /// How many confirm clicks to send before giving up on the spawn screen. Three attempts over
+    /// twelve seconds each covers a stall; more than that means the click is landing somewhere
+    /// else, and repeating it will not help.
+    private const int ConfirmClickAttempts = 3;
 
     /// Pause after the spawn click, so the game has acted on it before anything else happens.
     private static readonly TimeSpan SpawnClickSettle = TimeSpan.FromSeconds(4);
@@ -219,8 +214,8 @@ public sealed class AutoLoginService : IAutoLoginService
                 _logger.Warning("Auto-login: game window not found; clicks will go to whatever is on top.");
             }
 
-            await SelectCharacterAsync(gameHandle, characterSlot, cancellationToken);
-            await SelectSpawnAsync(gameHandle, cancellationToken);
+            var confirm = await SelectCharacterAsync(gameHandle, characterSlot, cancellationToken);
+            await SelectSpawnAsync(gameHandle, confirm, cancellationToken);
 
             if (!await WaitForGameLoadAsync(cancellationToken))
             {
@@ -291,7 +286,7 @@ public sealed class AutoLoginService : IAutoLoginService
         _inputService.ClickScreenOnWindow(windowHandle, x, y);
     }
 
-    private async Task SelectCharacterAsync(IntPtr gameHandle, int characterSlot, CancellationToken cancellationToken)
+    private async Task<(int X, int Y)> SelectCharacterAsync(IntPtr gameHandle, int characterSlot, CancellationToken cancellationToken)
     {
         var profile = ActiveProfile;
         int character = characterSlot;
@@ -335,14 +330,19 @@ public sealed class AutoLoginService : IAutoLoginService
         await Task.Delay(CharacterSelectClickSettle, cancellationToken);
 
         _logger.Info($"Confirming character {character}: click ({confirmX},{confirmY})");
-        await ClickUntilCharacterSelectLeavesAsync(
-            gameHandle, confirmX, confirmY, "confirming the character", cancellationToken);
+        ClickOnWindow(gameHandle, confirmX, confirmY);
+
+        return (confirmX, confirmY);
     }
 
     /// <summary>
     /// Whether the character-select screen is on screen, read from the active project's indicator
     /// pixel. The same check StateDetector makes, kept here because this service has no detector -
     /// it only has the profile and a pixel reader.
+    ///
+    /// On Russia Online this pixel is also lit on the map screen, so a true answer means "character
+    /// select or later" there. Callers that need the screen to have changed must not use it - see
+    /// <see cref="ProjectProfile.CharSelectIndicatorExclusive"/>.
     /// </summary>
     private bool IsAtCharacterSelect()
     {
@@ -353,72 +353,50 @@ public sealed class AutoLoginService : IAutoLoginService
     }
 
     /// <summary>
-    /// Clicks a position that should take the game off the character-select screen, and repeats it
-    /// while the screen's indicator is still lit.
-    ///
-    /// The indicator is the same pixel <see cref="IsAtCharacterSelect"/> reads, so this is the
-    /// question the rest of the app already asks - "are we still on character select" - used as
-    /// the acknowledgement of a click instead of a fixed sleep. A click that lands while the
-    /// client is stalled does nothing, and the only way to tell that from a click that worked is
-    /// to look at the screen afterwards.
-    ///
-    /// Returns whether the screen changed. A false return is not fatal: the caller carries on to
-    /// the spawn search, which has its own timeout and its own fallback, and the engine's state
-    /// recovery runs after that either way. It is logged as a warning because it is the one case
-    /// where the sequence is about to work on a screen it did not expect.
-    /// </summary>
-    private async Task<bool> ClickUntilCharacterSelectLeavesAsync(
-        IntPtr gameHandle,
-        int x,
-        int y,
-        string what,
-        CancellationToken cancellationToken)
-    {
-        for (var attempt = 1; attempt <= CharacterSelectClickAttempts; attempt++)
-        {
-            ClickOnWindow(gameHandle, x, y);
-
-            var deadline = DateTime.UtcNow + CharacterSelectLeaveTimeout;
-            while (DateTime.UtcNow < deadline && !cancellationToken.IsCancellationRequested)
-            {
-                await Task.Delay(500, cancellationToken);
-
-                if (!IsAtCharacterSelect())
-                {
-                    _logger.Info($"Auto-login: character-select screen left after {what} (attempt {attempt}).");
-                    return true;
-                }
-            }
-
-            if (cancellationToken.IsCancellationRequested)
-            {
-                break;
-            }
-
-            _logger.Warning(
-                $"Auto-login: still on character select {CharacterSelectLeaveTimeout.TotalSeconds:F0}s " +
-                $"after {what} (attempt {attempt} of {CharacterSelectClickAttempts}). Clicking again.");
-        }
-
-        _logger.Warning(
-            $"Auto-login: character-select screen did not change after {CharacterSelectClickAttempts} " +
-            $"attempts at {what}. Carrying on - the spawn search will time out and fall back.");
-        return false;
-    }
-
-    /// <summary>
     /// Reads the spawn bar and clicks the best spawn point on it.
     ///
     /// "Best" is the first entry of the configured priority list that the player actually has. The
     /// bar holds a different set of icons for every player and is centred, so there is no position
     /// that means the same thing twice - which is why this looks at what the icons are rather than
     /// where they sit.
+    ///
+    /// The confirm click is repeated here rather than in the character step, because the spawn
+    /// screen is what says whether it worked. The character-select indicator cannot be used for
+    /// that: on Russia Online the same red pixel is lit on the map screen too, so it stays "still
+    /// on character select" for the whole spawn screen and every retry lands on the map.
     /// </summary>
-    private async Task SelectSpawnAsync(IntPtr gameHandle, CancellationToken cancellationToken)
+    private async Task SelectSpawnAsync(
+        IntPtr gameHandle,
+        (int X, int Y) confirm,
+        CancellationToken cancellationToken)
     {
         var profile = ActiveProfile;
         var layout = ResolveSpawnBarLayout();
-        var (reading, alreadyInWorld) = await WaitForSpawnBarAsync(gameHandle, layout, cancellationToken);
+
+        SpawnBarReading? reading = null;
+        var alreadyInWorld = false;
+
+        for (var attempt = 1; attempt <= ConfirmClickAttempts; attempt++)
+        {
+            (reading, alreadyInWorld) = await WaitForSpawnScreenAsync(
+                gameHandle, layout, SpawnScreenTimeout, cancellationToken);
+
+            if (reading is not null || alreadyInWorld)
+            {
+                break;
+            }
+
+            if (attempt == ConfirmClickAttempts)
+            {
+                break;
+            }
+
+            _logger.Warning(
+                $"Auto-login: no spawn screen {SpawnScreenTimeout.TotalSeconds:F0}s after confirming " +
+                $"(attempt {attempt} of {ConfirmClickAttempts}). Clicking confirm again.");
+
+            ClickOnWindow(gameHandle, confirm.X, confirm.Y);
+        }
 
         if (alreadyInWorld)
         {
@@ -432,7 +410,11 @@ public sealed class AutoLoginService : IAutoLoginService
             // indicator is still lit, that screen is not up - the confirm click was lost to a lag
             // spike - and the fixed point would land on the character tiles instead. Better to
             // leave the game where it is and let the engine's recovery run than to click blind.
-            if (IsAtCharacterSelect())
+            //
+            // Only where the indicator means what it says. On Russia Online the same red pixel is
+            // lit on the map screen, so it would veto the fallback on the very screen the fallback
+            // is for.
+            if (profile.CharSelectIndicatorExclusive && IsAtCharacterSelect())
             {
                 _logger.Warning(
                     "Auto-login: no spawn bar, and the character-select screen is still up. " +
@@ -474,10 +456,15 @@ public sealed class AutoLoginService : IAutoLoginService
     /// soon as the HUD is up, which means the game went straight into the world and there is no
     /// spawn screen to answer. Without that second exit the wait runs to the end and the fallback
     /// click lands in the world, on whatever happens to be under it.
+    ///
+    /// The timeout is the caller's because the two uses differ: the first look after a confirm
+    /// click is short, so a lost click is noticed and repeated, while the last one is long enough
+    /// for a slow machine to finish loading.
     /// </summary>
-    private async Task<(SpawnBarReading? Bar, bool AlreadyInWorld)> WaitForSpawnBarAsync(
+    private async Task<(SpawnBarReading? Bar, bool AlreadyInWorld)> WaitForSpawnScreenAsync(
         IntPtr gameHandle,
         SpawnBarLayout layout,
+        TimeSpan timeout,
         CancellationToken cancellationToken)
     {
         _logger.Info(
@@ -487,7 +474,7 @@ public sealed class AutoLoginService : IAutoLoginService
                 ? "fitted both left-aligned and centred."
                 : layout.LeftAligned ? "left-aligned." : "centred."));
 
-        var deadline = DateTime.UtcNow + SpawnBarTimeout;
+        var deadline = DateTime.UtcNow + timeout;
         var attempts = 0;
 
         while (DateTime.UtcNow < deadline && !cancellationToken.IsCancellationRequested)
@@ -518,7 +505,7 @@ public sealed class AutoLoginService : IAutoLoginService
             }
 
             await Task.Delay(1000, cancellationToken);
-            LogWaitProgress("the spawn bar", ++attempts, (int)SpawnBarTimeout.TotalSeconds);
+            LogWaitProgress("the spawn bar", ++attempts, (int)timeout.TotalSeconds);
         }
 
         return (null, false);
