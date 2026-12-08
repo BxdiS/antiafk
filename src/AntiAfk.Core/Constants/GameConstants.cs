@@ -65,9 +65,10 @@ public static class GameConstants
 
     // Project picker in the launcher, shown before the server list. Each project is a separate
     // game server sharing the same launcher. The X coordinate is the same for both; only Y differs.
-    public const int BaseProjectButtonX = 460;
-    public static readonly (int X, int Y) ProjectMajestic = (BaseProjectButtonX, 302);
-    public static readonly (int X, int Y) ProjectRussiaOnline = (BaseProjectButtonX, 338);
+    // The launcher moved these buttons down in a later build: they used to sit at y=302 and y=338.
+    public const int BaseProjectButtonX = 462;
+    public static readonly (int X, int Y) ProjectMajestic = (BaseProjectButtonX, 711);
+    public static readonly (int X, int Y) ProjectRussiaOnline = (BaseProjectButtonX, 748);
 
     public static readonly string[] KnownProjects = ["majestic", "russia_online"];
     public const string DefaultProject = "majestic";
