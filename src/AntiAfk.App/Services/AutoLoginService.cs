@@ -149,6 +149,12 @@ public sealed class AutoLoginService : IAutoLoginService
         // Re-read it after the wait: the launcher replaces its startup window with the real one
         // while it renders, so the handle found a moment ago can already be gone.
         launcher = _windowService.FindLauncherWindow() ?? launcher;
+        if (launcher is not null)
+        {
+            _logger.Info(
+                $"Auto-login: using launcher window \"{launcher.Title}\" at " +
+                $"({launcher.Left},{launcher.Top}) {launcher.Width}x{launcher.Height} after render wait.");
+        }
         var launcherHandle = launcher?.Handle ?? IntPtr.Zero;
 
         ClickProjectButton(launcherHandle);
@@ -183,6 +189,9 @@ public sealed class AutoLoginService : IAutoLoginService
         var top = launcher.Top + (int)(launcher.Height * 0.12);
         var width = (int)(launcher.Width * 0.42);
         var height = (int)(launcher.Height * 0.50);
+        _logger.Info(
+            $"Auto-login: capturing launcher content at ({left},{top}) {width}x{height} " +
+            $"from window {launcher.Width}x{launcher.Height}.");
 
         PixelGrid screen;
         try
