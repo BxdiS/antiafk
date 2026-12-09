@@ -32,6 +32,8 @@ The icon colour tells you what's going on:
 
 The tray menu has settings, a live log, version info, an update button when there's something to update, and exit.
 
+During auto-login, the launcher’s **Play** button is selected by the pixel at `(707,288)`: if it is white, the app clicks `(960,392)`; otherwise it clicks `(960,367)`.
+
 ## Requirements
 
 Windows 10 or 11, x64. The game needs to be in borderless windowed mode at a 16:9 resolution. Other aspect ratios aren't supported yet — that's [on the roadmap](ROADMAP.md).

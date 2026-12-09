@@ -32,8 +32,12 @@ public sealed class AutoLoginService : IAutoLoginService
         public static readonly (int X, int Y) ProjectMajestic = GameConstants.ProjectMajestic;
         public static readonly (int X, int Y) ProjectRussiaOnline = GameConstants.ProjectRussiaOnline;
 
-        /// Launcher login button. The launcher window spans roughly (410,170)-(1570,907).
-        public static readonly (int X, int Y) LoginButton = (950, 487);
+        /// Launcher layout probe and login button positions, measured at 1920x1080.
+        public static readonly (int X, int Y) LauncherLayoutProbe = (707, 288);
+        public static readonly (int X, int Y) LauncherLoginButtonSelected = (960, 392);
+        public static readonly (int X, int Y) LauncherLoginButtonDefault = (960, 367);
+        public const uint LauncherLayoutProbeWhite = 0xFFFFFF;
+        public const int LauncherLayoutProbeTolerance = 0;
 
         // The server-connected indicator at (634,216) used to be waited on here, and it was the
         // cause of the launcher path misclicking: it belongs to the screen shown *before* character
@@ -149,13 +153,32 @@ public sealed class AutoLoginService : IAutoLoginService
         // Re-read it after the wait: the launcher replaces its startup window with the real one
         // while it renders, so the handle found a moment ago can already be gone.
         launcher = _windowService.FindLauncherWindow() ?? launcher;
+        if (launcher is not null)
+        {
+            _logger.Info(
+                $"Auto-login: using launcher window \"{launcher.Title}\" at " +
+                $"({launcher.Left},{launcher.Top}) {launcher.Width}x{launcher.Height} after render wait.");
+        }
         var launcherHandle = launcher?.Handle ?? IntPtr.Zero;
 
         ClickProjectButton(launcherHandle);
         await Task.Delay(2000, cancellationToken);
 
-        _logger.Info($"Auto-login: clicking launcher login button at ({Coords.LoginButton.X}, {Coords.LoginButton.Y})");
-        ClickOnWindow(launcherHandle, Coords.LoginButton.X, Coords.LoginButton.Y);
+        var probe = Coords.LauncherLayoutProbe;
+        var probeIsWhite = IsPixelColor(
+            probe.X,
+            probe.Y,
+            Coords.LauncherLayoutProbeWhite,
+            Coords.LauncherLayoutProbeTolerance);
+        var loginButton = probeIsWhite
+            ? Coords.LauncherLoginButtonSelected
+            : Coords.LauncherLoginButtonDefault;
+
+        _logger.Info(
+            $"Auto-login: launcher layout probe at ({probe.X},{probe.Y}) is " +
+            $"{(probeIsWhite ? "white" : "not white")}; clicking login button at " +
+            $"({loginButton.X},{loginButton.Y}).");
+        ClickOnWindow(launcherHandle, loginButton.X, loginButton.Y);
 
         // Give the launcher a moment to start the game process before the engine begins looking
         // for its window.

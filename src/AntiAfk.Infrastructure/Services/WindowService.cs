@@ -103,6 +103,38 @@ public sealed class WindowService : IWindowService
             }
         }
 
+        // Chromium-based launchers can host their visible shell in a different process from the
+        // launcher executable. When the launcher is already foreground, prefer that HWND over a
+        // smaller helper window owned by the launcher process.
+        var foreground = NativeMethods.GetForegroundWindow();
+        if (foreground != IntPtr.Zero && NativeMethods.IsWindowVisible(foreground))
+        {
+            NativeMethods.GetWindowThreadProcessId(foreground, out var foregroundProcessId);
+            var foregroundTitle = NativeMethods.GetWindowTitle(foreground);
+            var foregroundIsLauncher = processIds.Contains((int)foregroundProcessId) ||
+                                       foregroundTitle.StartsWith(GameConstants.LauncherTitlePrefix, StringComparison.OrdinalIgnoreCase) ||
+                                       string.Equals(foregroundTitle, "Majestic RP", StringComparison.OrdinalIgnoreCase);
+
+            if (foregroundIsLauncher &&
+                !GameTitlePattern.IsMatch(foregroundTitle) &&
+                NativeMethods.GetWindowRect(foreground, out var foregroundRect) &&
+                IsRectSane(foregroundRect))
+            {
+                var foregroundWidth = foregroundRect.Right - foregroundRect.Left;
+                var foregroundHeight = foregroundRect.Bottom - foregroundRect.Top;
+                if (foregroundWidth >= 200 && foregroundHeight >= 200)
+                {
+                    return new LauncherWindowInfo(
+                        foreground,
+                        foregroundTitle,
+                        foregroundRect.Left,
+                        foregroundRect.Top,
+                        foregroundWidth,
+                        foregroundHeight);
+                }
+            }
+        }
+
         LauncherWindowInfo? bestMatch = null;
         var bestArea = 0L;
 
@@ -124,7 +156,8 @@ public sealed class WindowService : IWindowService
 
             NativeMethods.GetWindowThreadProcessId(hWnd, out var processId);
             var isLauncher = processIds.Contains((int)processId) ||
-                             title.StartsWith(GameConstants.LauncherTitlePrefix, StringComparison.OrdinalIgnoreCase);
+                             title.StartsWith(GameConstants.LauncherTitlePrefix, StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(title, "Majestic RP", StringComparison.OrdinalIgnoreCase);
             if (!isLauncher)
             {
                 return true;
