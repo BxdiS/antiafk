@@ -32,8 +32,12 @@ public sealed class AutoLoginService : IAutoLoginService
         public static readonly (int X, int Y) ProjectMajestic = GameConstants.ProjectMajestic;
         public static readonly (int X, int Y) ProjectRussiaOnline = GameConstants.ProjectRussiaOnline;
 
-        /// Launcher login button location is resolved from the "last played" heading and the
-        /// play button on its row; launcher content moves between releases.
+        /// Launcher layout probe and login button positions, measured at 1920x1080.
+        public static readonly (int X, int Y) LauncherLayoutProbe = (707, 288);
+        public static readonly (int X, int Y) LauncherLoginButtonSelected = (960, 392);
+        public static readonly (int X, int Y) LauncherLoginButtonDefault = (960, 367);
+        public const uint LauncherLayoutProbeWhite = 0xFFFFFF;
+        public const int LauncherLayoutProbeTolerance = 0;
 
         // The server-connected indicator at (634,216) used to be waited on here, and it was the
         // cause of the launcher path misclicking: it belongs to the screen shown *before* character
@@ -160,65 +164,25 @@ public sealed class AutoLoginService : IAutoLoginService
         ClickProjectButton(launcherHandle);
         await Task.Delay(2000, cancellationToken);
 
-        var loginButton = FindLauncherLoginButton(launcher);
-        if (loginButton is null)
-        {
-            _logger.Warning("Auto-login: could not locate the last-played heading and its play button. Skipping launcher click.");
-            return;
-        }
+        var probe = Coords.LauncherLayoutProbe;
+        var probeIsWhite = IsPixelColor(
+            probe.X,
+            probe.Y,
+            Coords.LauncherLayoutProbeWhite,
+            Coords.LauncherLayoutProbeTolerance);
+        var loginButton = probeIsWhite
+            ? Coords.LauncherLoginButtonSelected
+            : Coords.LauncherLoginButtonDefault;
 
-        _logger.Info($"Auto-login: clicking launcher login button at ({loginButton.Value.X}, {loginButton.Value.Y})");
-        ClickOnWindow(launcherHandle, loginButton.Value.X, loginButton.Value.Y);
+        _logger.Info(
+            $"Auto-login: launcher layout probe at ({probe.X},{probe.Y}) is " +
+            $"{(probeIsWhite ? "white" : "not white")}; clicking login button at " +
+            $"({loginButton.X},{loginButton.Y}).");
+        ClickOnWindow(launcherHandle, loginButton.X, loginButton.Y);
 
         // Give the launcher a moment to start the game process before the engine begins looking
         // for its window.
         await Task.Delay(4000, cancellationToken);
-    }
-
-    private (int X, int Y)? FindLauncherLoginButton(LauncherWindowInfo? launcher)
-    {
-        if (launcher is null)
-        {
-            _logger.Warning("Auto-login: launcher window bounds are unavailable; cannot locate its login button.");
-            return null;
-        }
-
-        // The heading and button are in the launcher content column. Keep the capture local to
-        // the launcher so unrelated text elsewhere on the desktop cannot become an anchor.
-        var left = launcher.Left + (int)(launcher.Width * 0.14);
-        var top = launcher.Top + (int)(launcher.Height * 0.12);
-        var width = (int)(launcher.Width * 0.42);
-        var height = (int)(launcher.Height * 0.50);
-        _logger.Info(
-            $"Auto-login: capturing launcher content at ({left},{top}) {width}x{height} " +
-            $"from window {launcher.Width}x{launcher.Height}.");
-
-        PixelGrid screen;
-        try
-        {
-            screen = _screenCapture.CaptureRegion(left, top, width, height);
-        }
-        catch (Exception ex)
-        {
-            _logger.Warning($"Auto-login: could not capture launcher content to locate the login button ({ex.Message}).");
-            return null;
-        }
-
-        var heading = LauncherTextMatcher.FindLastPlayedHeading(screen);
-        if (heading is null)
-        {
-            _logger.Warning("Auto-login: the 'last played' heading was not found in the launcher.");
-            return null;
-        }
-
-        var button = LauncherTextMatcher.FindPlayButton(screen, heading.Value.Y);
-        if (button is null)
-        {
-            _logger.Warning("Auto-login: found the 'last played' heading, but no play button on its row.");
-            return null;
-        }
-
-        return (screen.ToScreenX(button.Value.X), screen.ToScreenY(button.Value.Y));
     }
 
     /// <summary>

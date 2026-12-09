@@ -32,7 +32,7 @@ The icon colour tells you what's going on:
 
 The tray menu has settings, a live log, version info, an update button when there's something to update, and exit.
 
-During auto-login, the launcher’s **Play** button is located relative to the “last played” heading. If either element cannot be recognized, the click is skipped to avoid activating the wrong control.
+During auto-login, the launcher’s **Play** button is selected by the pixel at `(707,288)`: if it is white, the app clicks `(960,392)`; otherwise it clicks `(960,367)`.
 
 ## Requirements
 
