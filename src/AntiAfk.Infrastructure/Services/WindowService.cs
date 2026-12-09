@@ -124,7 +124,8 @@ public sealed class WindowService : IWindowService
 
             NativeMethods.GetWindowThreadProcessId(hWnd, out var processId);
             var isLauncher = processIds.Contains((int)processId) ||
-                             title.StartsWith(GameConstants.LauncherTitlePrefix, StringComparison.OrdinalIgnoreCase);
+                             title.StartsWith(GameConstants.LauncherTitlePrefix, StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(title, "Majestic RP", StringComparison.OrdinalIgnoreCase);
             if (!isLauncher)
             {
                 return true;
