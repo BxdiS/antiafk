@@ -32,6 +32,8 @@ The icon colour tells you what's going on:
 
 The tray menu has settings, a live log, version info, an update button when there's something to update, and exit.
 
+During auto-login, the launcher’s **Play** button is located relative to the “last played” heading. If either element cannot be recognized, the click is skipped to avoid activating the wrong control.
+
 ## Requirements
 
 Windows 10 or 11, x64. The game needs to be in borderless windowed mode at a 16:9 resolution. Other aspect ratios aren't supported yet — that's [on the roadmap](ROADMAP.md).
